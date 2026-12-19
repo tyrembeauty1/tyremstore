@@ -1,0 +1,8 @@
+User-agent: *
+Disallow: /admin
+Disallow: /track
+Disallow: /order/
+Disallow: /pay/
+Disallow: /bag
+Disallow: /checkout
+Sitemap: https://tyrembeauty.com.ng/sitemap.xml

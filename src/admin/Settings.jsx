@@ -1,0 +1,38 @@
+import { useEffect, useState } from 'react';
+import { db, useQuery, must, Loading, Field, Switch, useToast, useSettings } from './ui';
+import { adminAction } from '../lib/api';
+import { fmtDateTime } from '../lib/format';
+
+export default function Settings() {
+  const toast = useToast();
+  const s = useSettings(['contact', 'store_status', 'notifications']);
+  const [d, setD] = useState(null), [to, setTo] = useState(''), [tab, setTab] = useState('store');
+  useEffect(() => { if (s.data) setD({ contact: s.data.contact || {}, store_status: s.data.store_status || {}, notifications: s.data.notifications || { admin_emails: [] } }); }, [s.data]);
+  const emails = useQuery(async () => must(await db.from('email_log').select('id,template,subject,to_email,status,error,created_at,order_id').order('created_at', { ascending: false }).limit(60)), []);
+  const audit = useQuery(async () => must(await db.from('audit_log').select('*').order('created_at', { ascending: false }).limit(80)), []);
+  if (!d) return <Loading q={s} />;
+  const c = d.contact, up = (k, p) => setD({ ...d, [k]: { ...d[k], ...p } });
+  const save = async () => {
+    try {
+      const wa = String(c.whatsapp || '').replace(/[^\d]/g, ''); const intl = wa.startsWith('234') ? wa : wa.replace(/^0/, '234');
+      const contact = { ...c, whatsapp_link: c.whatsapp ? `https://wa.me/${intl}` : '' };
+      await s.save('contact', contact); await s.save('store_status', d.store_status); await s.save('notifications', { admin_emails: (d.notifications.admin_emails || []).filter(Boolean) });
+      toast('Settings saved'); s.reload();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  return (<>
+    <div className="inline" style={{ justifyContent: 'space-between' }}><h1>Store settings</h1>{tab === 'store' && <button className="btn rose" onClick={save}>Save settings</button>}</div>
+    <div className="tabs">{[['store', 'Store'], ['emails', 'Email log'], ['audit', 'Audit trail']].map(([k, l]) => <button key={k} className={`tab${tab === k ? ' on' : ''}`} onClick={() => setTab(k)}>{l}</button>)}</div>
+    {tab === 'store' && <>
+      <div className="panel"><h2>Temporary store closure</h2><Switch checked={d.store_status.closed} onChange={(v) => up('store_status', { closed: v })} label="Close the store (checkout disabled)" help="Browsing still works; customers can't place orders." /><Field label="Message shown at checkout"><input type="text" value={d.store_status.message || ''} onChange={(e) => up('store_status', { message: e.target.value })} placeholder="We're taking a short break and will be back soon." /></Field></div>
+      <div className="panel"><h2>Customer support &amp; social links</h2><p className="muted small">The email is shown as text. Instagram and WhatsApp are shown as icons on the Contact page, footer and homepage, plus the floating WhatsApp button.</p>
+        <div className="row"><Field label="Support email"><input type="email" value={c.email || ''} onChange={(e) => up('contact', { email: e.target.value })} /></Field><Field label="WhatsApp number" help="The wa.me link is generated for you."><input type="tel" value={c.whatsapp || ''} onChange={(e) => up('contact', { whatsapp: e.target.value })} /></Field></div>
+        <div className="row"><Field label="Instagram handle"><input type="text" value={c.instagram_handle || ''} onChange={(e) => up('contact', { instagram_handle: e.target.value })} /></Field><Field label="Instagram link"><input type="url" value={c.instagram || ''} onChange={(e) => up('contact', { instagram: e.target.value })} /></Field></div>
+        </div>
+      <div className="panel"><h2>Admin notifications</h2><Field label="Send new-order, quotation and low-stock emails to" help="Comma separated. Blank = your support email."><input type="text" value={(d.notifications.admin_emails || []).join(', ')} onChange={(e) => up('notifications', { admin_emails: e.target.value.split(',').map((x) => x.trim()) })} /></Field>
+        <div className="inline"><input type="email" placeholder="Send a test email to…" value={to} onChange={(e) => setTo(e.target.value)} style={{ maxWidth: 280 }} aria-label="Test email address" /><button className="btn ghost sm" onClick={async () => { try { await adminAction('test_email', { to }); toast('Test email sent — check your inbox'); emails.reload(); } catch (e) { toast(e.message, 'err'); } }}>Send test email</button></div></div>
+      <div className="panel"><h2>Pickup address, hours &amp; delivery</h2><p className="muted small">These live under <a className="link" href="/admin/delivery">Delivery &amp; pickup</a>.</p></div></>}
+    {tab === 'emails' && <><Loading q={emails} />{emails.data && (emails.data.length ? <div className="tbl-wrap"><table className="tbl"><thead><tr><th>When</th><th>To</th><th>Subject</th><th>Status</th><th /></tr></thead><tbody>{emails.data.map((e) => <tr key={e.id}><td>{fmtDateTime(e.created_at)}</td><td>{e.to_email}</td><td>{e.subject}</td><td><span className={`pill ${e.status === 'sent' ? 'green' : e.status === 'failed' ? 'red' : 'amber'}`}>{e.status}</span>{e.error && <div className="small err">{e.error}</div>}</td><td>{e.status === 'failed' && <button className="btn ghost sm" onClick={async () => { try { await adminAction('retry_email', { log_id: e.id }); toast('Email sent'); } catch (x) { toast(x.message, 'err'); } emails.reload(); }}>Retry</button>}</td></tr>)}</tbody></table></div> : <div className="empty">No emails yet.</div>)}</>}
+    {tab === 'audit' && <><p className="muted small">Who changed what in the dashboard (most recent 80).</p><Loading q={audit} />{audit.data && (audit.data.length ? <div className="tbl-wrap"><table className="tbl"><thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Record</th></tr></thead><tbody>{audit.data.map((a) => <tr key={a.id}><td>{fmtDateTime(a.created_at)}</td><td>{a.actor_email}</td><td>{a.action}</td><td>{a.entity}{a.entity_id ? ` · ${String(a.entity_id).slice(0, 8)}` : ''}{a.details?.new?.name ? ` · ${a.details.new.name}` : ''}</td></tr>)}</tbody></table></div> : <div className="empty">No changes recorded yet.</div>)}</>}
+  </>);
+}

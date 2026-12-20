@@ -26,9 +26,15 @@ export async function startPayment(order, kind = 'order') {
       email: o.email, amountNaira: o.total, reference,
       callbackUrl: `${siteUrl()}/order/confirmation?order=${encodeURIComponent(o.order_number)}&t=${o.access_token}`,
       metadata: { order_number: o.order_number, order_id: o.id, kind },
-    });
+    }, { order_number: o.order_number });
+    if (!tx?.data?.authorization_url) {
+      console.error('[payment-start-failed]', JSON.stringify({ order_number: o.order_number, code: 'PAYSTACK_NO_AUTH_URL' }));
+      throw new HttpError(502, 'We could not start your payment right now. You have not been charged. Please try again in a few minutes, or contact us.', { code: 'PAYSTACK_NO_AUTH_URL' });
+    }
     return { authorization_url: tx.data.authorization_url, reference };
   } catch (e) {
+    // Payment never started: mark it failed and put the reserved stock back (no money was taken).
+    console.error('[payment-start-failed]', JSON.stringify({ order_number: o.order_number, code: e?.extra?.code || 'UNEXPECTED', http_status: e?.status }));
     await sb.from('payments').update({ status: 'failed' }).eq('reference', reference);
     await sb.rpc('release_order_stock', { p_order_id: o.id });
     throw e;

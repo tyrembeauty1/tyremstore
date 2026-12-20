@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { db, useQuery, must, Loading, Field, Switch, useToast, useSettings } from './ui';
-import { adminAction } from '../lib/api';
+import { adminAction, api } from '../lib/api';
 import { fmtDateTime } from '../lib/format';
 
 export default function Settings() {
   const toast = useToast();
   const s = useSettings(['contact', 'store_status', 'notifications']);
   const [d, setD] = useState(null), [to, setTo] = useState(''), [tab, setTab] = useState('store');
+  const [pc, setPc] = useState(null), [pcBusy, setPcBusy] = useState(false);
+  const checkPay = async () => { setPcBusy(true); try { setPc(await api('/api/admin-payment-check', { method: 'POST', admin: true })); } catch (e) { setPc(null); toast(e.message, 'err'); } setPcBusy(false); };
   useEffect(() => { if (s.data) setD({ contact: s.data.contact || {}, store_status: s.data.store_status || {}, notifications: s.data.notifications || { admin_emails: [] } }); }, [s.data]);
   const emails = useQuery(async () => must(await db.from('email_log').select('id,template,subject,to_email,status,error,created_at,order_id').order('created_at', { ascending: false }).limit(60)), []);
   const audit = useQuery(async () => must(await db.from('audit_log').select('*').order('created_at', { ascending: false }).limit(80)), []);
@@ -22,7 +24,7 @@ export default function Settings() {
   };
   return (<>
     <div className="inline" style={{ justifyContent: 'space-between' }}><h1>Store settings</h1>{tab === 'store' && <button className="btn rose" onClick={save}>Save settings</button>}</div>
-    <div className="tabs">{[['store', 'Store'], ['emails', 'Email log'], ['audit', 'Audit trail']].map(([k, l]) => <button key={k} className={`tab${tab === k ? ' on' : ''}`} onClick={() => setTab(k)}>{l}</button>)}</div>
+    <div className="tabs">{[['store', 'Store'], ['payments', 'Payments'], ['emails', 'Email log'], ['audit', 'Audit trail']].map(([k, l]) => <button key={k} className={`tab${tab === k ? ' on' : ''}`} onClick={() => setTab(k)}>{l}</button>)}</div>
     {tab === 'store' && <>
       <div className="panel"><h2>Temporary store closure</h2><Switch checked={d.store_status.closed} onChange={(v) => up('store_status', { closed: v })} label="Close the store (checkout disabled)" help="Browsing still works; customers can't place orders." /><Field label="Message shown at checkout"><input type="text" value={d.store_status.message || ''} onChange={(e) => up('store_status', { message: e.target.value })} placeholder="We're taking a short break and will be back soon." /></Field></div>
       <div className="panel"><h2>Customer support &amp; social links</h2><p className="muted small">The email is shown as text. Instagram and WhatsApp are shown as icons on the Contact page, footer and homepage, plus the floating WhatsApp button.</p>
@@ -32,6 +34,24 @@ export default function Settings() {
       <div className="panel"><h2>Admin notifications</h2><Field label="Send new-order, quotation and low-stock emails to" help="Comma separated. Blank = your support email."><input type="text" value={(d.notifications.admin_emails || []).join(', ')} onChange={(e) => up('notifications', { admin_emails: e.target.value.split(',').map((x) => x.trim()) })} /></Field>
         <div className="inline"><input type="email" placeholder="Send a test email to…" value={to} onChange={(e) => setTo(e.target.value)} style={{ maxWidth: 280 }} aria-label="Test email address" /><button className="btn ghost sm" onClick={async () => { try { await adminAction('test_email', { to }); toast('Test email sent — check your inbox'); emails.reload(); } catch (e) { toast(e.message, 'err'); } }}>Send test email</button></div></div>
       <div className="panel"><h2>Pickup address, hours &amp; delivery</h2><p className="muted small">These live under <a className="link" href="/admin/delivery">Delivery &amp; pickup</a>.</p></div></>}
+    {tab === 'payments' && <div className="panel"><h2>Paystack connection check</h2>
+      <p className="muted small">Tests whether the live website backend can sign in to Paystack with the key stored in Netlify. It is read-only: it creates, changes and charges nothing, and it never shows the key.</p>
+      <button className="btn rose" onClick={checkPay} disabled={pcBusy}>{pcBusy ? 'Checking…' : 'Check Paystack connection'}</button>
+      {pc && <div style={{ marginTop: 16 }}>
+        <p className="small muted">Checked {fmtDateTime(pc.checked_at)}</p>
+        <table className="tbl"><tbody>
+          <tr><td>Key found in Netlify</td><td><span className={`pill ${pc.key.present ? 'green' : 'red'}`}>{pc.key.present ? 'Yes' : 'No'}</span></td></tr>
+          <tr><td>Key type</td><td><span className={`pill ${pc.key.mode === 'test' || pc.key.mode === 'live' ? 'green' : 'red'}`}>{{ test: 'Secret key (test mode)', live: 'Secret key (live mode)', public_key: 'PUBLIC key (wrong one)', unrecognised: 'Not a Paystack secret key', missing: 'Missing' }[pc.key.mode] || pc.key.mode}</span></td></tr>
+          <tr><td>Key length</td><td>{pc.key.length} characters</td></tr>
+          <tr><td>Key fingerprint</td><td><code>{pc.key.fingerprint || '—'}</code> <span className="small muted">(one-way; lets you compare without showing the key)</span></td></tr>
+          <tr><td>Extra characters removed automatically</td><td>{pc.key.cleaned.length ? <span className="pill amber">{pc.key.cleaned.join(', ').replace(/_/g, ' ')}</span> : 'None'}</td></tr>
+          <tr><td>Reached Paystack</td><td><span className={`pill ${pc.paystack.reached ? 'green' : 'red'}`}>{pc.paystack.reached ? 'Yes' : 'No'}</span></td></tr>
+          <tr><td>Paystack accepted the key</td><td><span className={`pill ${pc.paystack.authenticated ? 'green' : 'red'}`}>{pc.paystack.authenticated ? 'Yes' : pc.paystack.problem === 'not_tried' ? 'Not tried' : 'No'}</span>{pc.paystack.message && <div className="small muted">Paystack said: {pc.paystack.message}</div>}</td></tr>
+        </tbody></table>
+        <h3 style={{ marginTop: 16 }}>What to do</h3>
+        <ul>{pc.advice.map((t, i) => <li key={i} className="small" style={{ marginBottom: 6 }}>{t}</li>)}</ul>
+      </div>}
+    </div>}
     {tab === 'emails' && <><Loading q={emails} />{emails.data && (emails.data.length ? <div className="tbl-wrap"><table className="tbl"><thead><tr><th>When</th><th>To</th><th>Subject</th><th>Status</th><th /></tr></thead><tbody>{emails.data.map((e) => <tr key={e.id}><td>{fmtDateTime(e.created_at)}</td><td>{e.to_email}</td><td>{e.subject}</td><td><span className={`pill ${e.status === 'sent' ? 'green' : e.status === 'failed' ? 'red' : 'amber'}`}>{e.status}</span>{e.error && <div className="small err">{e.error}</div>}</td><td>{e.status === 'failed' && <button className="btn ghost sm" onClick={async () => { try { await adminAction('retry_email', { log_id: e.id }); toast('Email sent'); } catch (x) { toast(x.message, 'err'); } emails.reload(); }}>Retry</button>}</td></tr>)}</tbody></table></div> : <div className="empty">No emails yet.</div>)}</>}
     {tab === 'audit' && <><p className="muted small">Who changed what in the dashboard (most recent 80).</p><Loading q={audit} />{audit.data && (audit.data.length ? <div className="tbl-wrap"><table className="tbl"><thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Record</th></tr></thead><tbody>{audit.data.map((a) => <tr key={a.id}><td>{fmtDateTime(a.created_at)}</td><td>{a.actor_email}</td><td>{a.action}</td><td>{a.entity}{a.entity_id ? ` · ${String(a.entity_id).slice(0, 8)}` : ''}{a.details?.new?.name ? ` · ${a.details.new.name}` : ''}</td></tr>)}</tbody></table></div> : <div className="empty">No changes recorded yet.</div>)}</>}
   </>);

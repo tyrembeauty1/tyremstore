@@ -9,7 +9,10 @@ export const config = { path: '/api/paystack-webhook' };
 export default handler(async (req) => {
   if (req.method !== 'POST') return json({ ok: true });
   const raw = await req.text();
-  if (!validSignature(raw, req.headers.get('x-paystack-signature'))) return json({ error: 'invalid signature' }, 401);
+  if (!validSignature(raw, req.headers.get('x-paystack-signature'))) {
+    console.error('[paystack-webhook] rejected: signature did not match (check that PAYSTACK_SECRET_KEY is the key for the same Paystack mode and account as the webhook)');
+    return json({ error: 'invalid signature' }, 401);
+  }
   let evt; try { evt = JSON.parse(raw); } catch { return json({ error: 'bad payload' }, 400); }
   const ref = evt?.data?.reference;
   await db().from('webhook_events').upsert({ provider: 'paystack', event_key: `${evt.event}:${evt.data?.id ?? ref}`, event_type: evt.event }, { onConflict: 'provider,event_key', ignoreDuplicates: true });

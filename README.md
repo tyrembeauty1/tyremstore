@@ -158,7 +158,10 @@ The system deliberately does not invent business information:
 
 ```
 node tests/logic.test.mjs        # pricing (incl. per-shade prices) and delivery rules
+node tests/paystack.test.mjs     # Paystack key handling, error logging, webhook signature, admin diagnostic (mock Paystack)
+node tests/payment_start.test.mjs  # failed payment start releases stock (mock Supabase + Paystack)
 ```
+(`npm test` runs all three.)
 Database tests need a local PostgreSQL. Create a scratch database, then:
 ```
 psql scratch -f tests/supabase_stub.sql
@@ -201,3 +204,41 @@ Tested here:
 - Admin pages and order/payment pages send `noindex` headers.
 - Payments are confirmed only by server-side Paystack verification and signed webhooks; the browser return never marks an order paid.
 - Disable Supabase sign-ups (step 2.5).
+
+## 17. Troubleshooting payments ("Invalid key", payments not starting)
+
+**Where to look first: Admin > Store settings > Payments > "Check Paystack connection".** It is read-only (it creates, changes and charges nothing) and it never shows the key. It tells you:
+- whether the backend can see `PAYSTACK_SECRET_KEY` at all,
+- whether the value is a test key, live key, or the wrong kind (a public `pk_` key),
+- how long the value is, and a short one-way *fingerprint* of it,
+- whether Paystack accepted the key, and Paystack's own message,
+- plain-English next steps, plus the webhook address Paystack should call.
+
+**What the backend now does with the key.** It cleans the usual copy-and-paste mistakes before using it (spaces, new lines, quote marks, a pasted `Bearer ` or `PAYSTACK_SECRET_KEY=` prefix, invisible characters), and it uses the same cleaned key to start payments, verify payments and check webhook signatures. A correct key is used unchanged. A public key, an empty value, or one with characters that cannot go in an HTTP header is refused locally with a clear log line instead of being sent to Paystack.
+
+**Customers** now see a safe message ("We could not start your payment right now. You have not been charged...") instead of Paystack's wording. Stock reserved for the failed attempt is released straight away, as before.
+
+**Reading the logs.** Netlify > Logs > Functions > `checkout` (or `pay-order`, `paystack-webhook`). Look for lines starting `[paystack]`. Each is one line of JSON with a `code`:
+
+| code | meaning |
+|---|---|
+| `PAYSTACK_KEY_MISSING` | the backend has no `PAYSTACK_SECRET_KEY` (check scopes include Functions/Runtime, context includes Production, then redeploy) |
+| `PAYSTACK_KEY_IS_PUBLIC` | the value is a `pk_` public key |
+| `PAYSTACK_KEY_MALFORMED` | the value contains characters that cannot be sent; re-paste it |
+| `PAYSTACK_AUTH_FAILED` | Paystack answered "Invalid key" / 401 for the key the backend holds |
+| `PAYSTACK_REJECTED` | Paystack refused the request for another reason; `paystack_message` says why |
+| `PAYSTACK_BAD_RESPONSE` | Paystack replied with something that was not JSON |
+| `PAYSTACK_TIMEOUT` / `PAYSTACK_UNREACHABLE` | the backend could not reach Paystack in time |
+| `PAYSTACK_NO_AUTH_URL` | Paystack replied OK but gave no checkout address |
+
+`[payment-start-failed]` lines add the order number. Logs contain: the code, the endpoint name, the HTTP status, Paystack's message, the key's type/length/fingerprint, and the order number. They never contain the key, authorization headers, request bodies, customer emails or phone numbers.
+
+**Check the Paystack key fingerprint (Windows PowerShell).** To confirm Netlify holds the same key you tested, compute the same fingerprint locally and compare it with the one the admin check shows:
+```powershell
+$k = Read-Host "Paste your Paystack secret key"
+$h = [System.Security.Cryptography.SHA256]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes($k.Trim()))
+(($h[0..3] | ForEach-Object { $_.ToString('x2') }) -join '')
+```
+Eight characters are printed. If they equal the fingerprint in the admin check, Netlify holds the key you tested. If they differ, Netlify holds a different value. (The fingerprint is a one-way hash: it cannot be turned back into the key.)
+
+**Netlify variable settings that matter:** the variable must exist for the **Production** deploy context, its **scopes must include Functions** (and Runtime), and a **new deploy** is needed after any change. Do not wrap the value in quotes.

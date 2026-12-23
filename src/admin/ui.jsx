@@ -67,7 +67,7 @@ export function ImageField({ value, onChange, folder = 'content', label }) {
 }
 
 /* ───────── settings (key/value rows) ───────── */
-export const PRIVATE_KEYS = ['pickup_private', 'own_rider_private', 'notifications'];
+export const PRIVATE_KEYS = ['pickup_private', 'own_rider_private', 'notifications', 'email_design'];
 export function useSettings(keys) {
   const q = useQuery(async () => Object.fromEntries(must(await db.from('settings').select('key,value').in('key', keys)).map((r) => [r.key, r.value])), [keys.join()]);
   const save = async (key, value) => { must(await db.from('settings').upsert({ key, value, is_public: !PRIVATE_KEYS.includes(key), updated_at: new Date().toISOString() })); };

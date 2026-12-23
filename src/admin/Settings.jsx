@@ -5,9 +5,13 @@ import { fmtDateTime } from '../lib/format';
 
 export default function Settings() {
   const toast = useToast();
-  const s = useSettings(['contact', 'store_status', 'notifications']);
+  const s = useSettings(['contact', 'store_status', 'notifications', 'email_design']);
   const [d, setD] = useState(null), [to, setTo] = useState(''), [tab, setTab] = useState('store');
   const [pc, setPc] = useState(null), [pcBusy, setPcBusy] = useState(false);
+  const [tpls, setTpls] = useState([]), [tpl, setTpl] = useState('order_confirmation'), [tto, setTto] = useState(''), [pv, setPv] = useState(null), [mailBusy, setMailBusy] = useState(''), [logoMode, setLogoMode] = useState('embedded'), [lc, setLc] = useState(null);
+  useEffect(() => { if (s.data?.email_design?.logo_mode) setLogoMode(s.data.email_design.logo_mode === 'link' ? 'link' : 'embedded'); }, [s.data]);
+  useEffect(() => { if (tab === 'emailtests' && !tpls.length) adminAction('email_templates').then((r) => setTpls(r.templates || [])).catch((e) => toast(e.message, 'err')); }, [tab]);
+  const mail = async (what, fn) => { setMailBusy(what); try { await fn(); } catch (e) { toast(e.message, 'err'); } setMailBusy(''); };
   const checkPay = async () => { setPcBusy(true); try { setPc(await api('/api/admin-payment-check', { method: 'POST', admin: true })); } catch (e) { setPc(null); toast(e.message, 'err'); } setPcBusy(false); };
   useEffect(() => { if (s.data) setD({ contact: s.data.contact || {}, store_status: s.data.store_status || {}, notifications: s.data.notifications || { admin_emails: [] } }); }, [s.data]);
   const emails = useQuery(async () => must(await db.from('email_log').select('id,template,subject,to_email,status,error,created_at,order_id').order('created_at', { ascending: false }).limit(60)), []);
@@ -24,7 +28,7 @@ export default function Settings() {
   };
   return (<>
     <div className="inline" style={{ justifyContent: 'space-between' }}><h1>Store settings</h1>{tab === 'store' && <button className="btn rose" onClick={save}>Save settings</button>}</div>
-    <div className="tabs">{[['store', 'Store'], ['payments', 'Payments'], ['emails', 'Email log'], ['audit', 'Audit trail']].map(([k, l]) => <button key={k} className={`tab${tab === k ? ' on' : ''}`} onClick={() => setTab(k)}>{l}</button>)}</div>
+    <div className="tabs">{[['store', 'Store'], ['payments', 'Payments'], ['emailtests', 'Test emails'], ['emails', 'Email log'], ['audit', 'Audit trail']].map(([k, l]) => <button key={k} className={`tab${tab === k ? ' on' : ''}`} onClick={() => setTab(k)}>{l}</button>)}</div>
     {tab === 'store' && <>
       <div className="panel"><h2>Temporary store closure</h2><Switch checked={d.store_status.closed} onChange={(v) => up('store_status', { closed: v })} label="Close the store (checkout disabled)" help="Browsing still works; customers can't place orders." /><Field label="Message shown at checkout"><input type="text" value={d.store_status.message || ''} onChange={(e) => up('store_status', { message: e.target.value })} placeholder="We're taking a short break and will be back soon." /></Field></div>
       <div className="panel"><h2>Customer support &amp; social links</h2><p className="muted small">The email is shown as text. Instagram and WhatsApp are shown as icons on the Contact page, footer and homepage, plus the floating WhatsApp button.</p>
@@ -52,6 +56,37 @@ export default function Settings() {
         <ul>{pc.advice.map((t, i) => <li key={i} className="small" style={{ marginBottom: 6 }}>{t}</li>)}</ul>
       </div>}
     </div>}
+    {tab === 'emailtests' && <>
+      <div className="panel"><h2>Send a test email</h2>
+        <p className="muted small">Sends any automated email to the address you choose, filled with clearly marked sample data. It creates no order, payment or stock change, and your private pickup address is never included. Use it to check how the design looks in Gmail, Zoho, Outlook and Apple Mail.</p>
+        <div className="row">
+          <Field label="Which email"><select value={tpl} onChange={(e) => { setTpl(e.target.value); setPv(null); }}>{tpls.map((t) => <option key={t.id} value={t.id}>{t.label} ({t.audience})</option>)}</select></Field>
+          <Field label="Send to" help="Leave blank to send to your own login email."><input type="email" value={tto} onChange={(e) => setTto(e.target.value)} placeholder="you@example.com" /></Field>
+        </div>
+        <div className="inline">
+          <button className="btn rose" disabled={!!mailBusy || !tpls.length} onClick={() => mail('send', async () => { await adminAction('test_email', { template: tpl, to: tto || undefined }); toast('Test email sent. Check the inbox (and spam).'); emails.reload(); })}>{mailBusy === 'send' ? 'Sending…' : 'Send test email'}</button>
+          <button className="btn ghost" disabled={!!mailBusy || !tpls.length} onClick={() => mail('preview', async () => setPv(await adminAction('preview_email', { template: tpl })))}>{mailBusy === 'preview' ? 'Loading…' : 'Preview here'}</button>
+        </div>
+        {pv && <div style={{ marginTop: 16 }}><p className="small muted">Subject: <b>{pv.subject}</b></p><iframe title="Email preview" sandbox="" srcDoc={pv.html} style={{ width: '100%', maxWidth: 680, height: 640, border: '1px solid var(--line)', borderRadius: 12, background: '#fff' }} /></div>}
+      </div>
+      <div className="panel"><h2>Logo in emails</h2>
+        <p className="muted small">Embedded (recommended) puts the logo inside each email, so it shows even when an inbox blocks images or your website is unreachable. Website link loads it from your site instead.</p>
+        <div className="inline">
+          <select value={logoMode} onChange={(e) => setLogoMode(e.target.value)} style={{ maxWidth: 280 }} aria-label="Logo method"><option value="embedded">Embedded in the email (recommended)</option><option value="link">Link to the website</option></select>
+          <button className="btn ghost sm" onClick={() => mail('mode', async () => { await s.save('email_design', { logo_mode: logoMode }); toast('Logo method saved'); s.reload(); })} disabled={!!mailBusy}>Save</button>
+          <button className="btn ghost sm" onClick={() => mail('logo', async () => setLc((await adminAction('email_logo_check')).check))} disabled={!!mailBusy}>{mailBusy === 'logo' ? 'Checking…' : 'Check logo address'}</button>
+        </div>
+        {lc && <div style={{ marginTop: 16 }}>
+          <table className="tbl"><tbody>
+            <tr><td>Site address used in emails</td><td><code>{lc.site_url_used}</code></td></tr>
+            <tr><td>Logo method in use</td><td>{lc.mode === 'link' ? 'Website link' : 'Embedded'}</td></tr>
+            <tr><td>Embedded logo</td><td><span className="pill green">Ready</span> <span className="small muted">{Math.round(lc.embedded.bytes / 1024)} KB</span></td></tr>
+            {[['website_copy', 'Website copy of the logo'], ['original_logo', 'Original logo file']].map(([k, label]) => { const r = lc[k]; const ok = r.status === 200 && r.is_png; return <tr key={k}><td>{label}<div className="small muted">{r.url}</div></td><td><span className={`pill ${ok ? 'green' : 'red'}`}>{ok ? 'Loads correctly' : r.status ? `Answered ${r.status}` : r.error === 'timeout' ? 'Timed out' : 'Not reachable'}</span>{r.redirects_to && <div className="small muted">Redirects to {r.redirects_to}</div>}</td></tr>; })}
+          </tbody></table>
+          {lc.issues.length > 0 && <ul style={{ marginTop: 12 }}>{lc.issues.map((t, i) => <li key={i} className="small err">{t}</li>)}</ul>}
+        </div>}
+      </div>
+    </>}
     {tab === 'emails' && <><Loading q={emails} />{emails.data && (emails.data.length ? <div className="tbl-wrap"><table className="tbl"><thead><tr><th>When</th><th>To</th><th>Subject</th><th>Status</th><th /></tr></thead><tbody>{emails.data.map((e) => <tr key={e.id}><td>{fmtDateTime(e.created_at)}</td><td>{e.to_email}</td><td>{e.subject}</td><td><span className={`pill ${e.status === 'sent' ? 'green' : e.status === 'failed' ? 'red' : 'amber'}`}>{e.status}</span>{e.error && <div className="small err">{e.error}</div>}</td><td>{e.status === 'failed' && <button className="btn ghost sm" onClick={async () => { try { await adminAction('retry_email', { log_id: e.id }); toast('Email sent'); } catch (x) { toast(x.message, 'err'); } emails.reload(); }}>Retry</button>}</td></tr>)}</tbody></table></div> : <div className="empty">No emails yet.</div>)}</>}
     {tab === 'audit' && <><p className="muted small">Who changed what in the dashboard (most recent 80).</p><Loading q={audit} />{audit.data && (audit.data.length ? <div className="tbl-wrap"><table className="tbl"><thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Record</th></tr></thead><tbody>{audit.data.map((a) => <tr key={a.id}><td>{fmtDateTime(a.created_at)}</td><td>{a.actor_email}</td><td>{a.action}</td><td>{a.entity}{a.entity_id ? ` · ${String(a.entity_id).slice(0, 8)}` : ''}{a.details?.new?.name ? ` · ${a.details.new.name}` : ''}</td></tr>)}</tbody></table></div> : <div className="empty">No changes recorded yet.</div>)}</>}
   </>);

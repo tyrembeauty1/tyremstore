@@ -8,7 +8,7 @@
     "dev:web": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node tests/logic.test.mjs && node tests/paystack.test.mjs && node tests/payment_start.test.mjs",
+    "test": "node tests/logic.test.mjs && node tests/paystack.test.mjs && node tests/payment_start.test.mjs && node tests/email.test.mjs && node tests/email_admin.test.mjs",
     "build:prototype": "node scripts/build-prototype.mjs"
   },
   "dependencies": {

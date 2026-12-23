@@ -1,5 +1,5 @@
-import { handler, json, body, requireAdmin, db, HttpError, rateLimit, validEmail, clean } from './_lib/util.js';
-import { notifyOrder, checkLowStock, deliver, sendEmail, layout } from './_lib/email.js';
+import { handler, json, body, requireAdmin, db, HttpError, rateLimit, validEmail, clean, getSettings } from './_lib/util.js';
+import { notifyOrder, checkLowStock, deliver, sendEmail, sampleEmails, previewHtml, checkEmailLogo, logoModeOf, TEST_TEMPLATES } from './_lib/email.js';
 
 export const config = { path: '/api/admin-action' };
 
@@ -126,12 +126,33 @@ const actions = {
     return { ok: true };
   },
 
+  /** Sends ONE automated email design, filled with clearly-fake sample data, to the chosen address. Creates no order, payment or stock change. */
   async test_email(b, admin) {
     const to = clean(b.to || admin.email, 200);
     if (!validEmail(to)) throw new HttpError(400, 'Enter a valid email address.');
-    const r = await sendEmail({ to, template: 'test', subject: 'Tyrem Beauty test email', html: layout({ title: 'It works', body: '<p>This is a test email from your Tyrem Beauty dashboard. Resend is configured correctly.</p>' }), dedupeKey: `test:${Date.now()}` });
+    await rateLimit(`testmail:${admin.id}`, 20, 600);
+    const s = await getSettings(['contact', 'email_design']);
+    const pick = sampleEmails({ contact: s.contact, logoMode: logoModeOf(s) }).find((x) => x.id === (b.template || 'test'));
+    if (!pick) throw new HttpError(400, 'Unknown email template.');
+    const r = await sendEmail({ to, template: `test_${pick.id}`, subject: pick.subject, html: pick.html, dedupeKey: `test:${pick.id}:${Date.now()}` });
     if (r.error) throw new HttpError(502, `Email failed: ${r.error}`);
-    return { ok: true };
+    return { ok: true, template: pick.id };
+  },
+
+  async email_templates() { return { templates: TEST_TEMPLATES }; },
+
+  /** Shows an email design in the dashboard without sending anything. */
+  async preview_email(b) {
+    const s = await getSettings(['contact', 'email_design']);
+    const pick = sampleEmails({ contact: s.contact, logoMode: logoModeOf(s) }).find((x) => x.id === (b.template || 'test'));
+    if (!pick) throw new HttpError(400, 'Unknown email template.');
+    return { subject: pick.subject, html: previewHtml(pick.html) };
+  },
+
+  /** Read-only: which address the logo comes from and whether the website copy answers. */
+  async email_logo_check() {
+    const s = await getSettings(['email_design']);
+    return { check: await checkEmailLogo(logoModeOf(s)) };
   },
 };
 
@@ -143,7 +164,7 @@ export default handler(async (req, ctx) => {
   const fn = actions[b.action];
   if (!fn) throw new HttpError(400, 'Unknown action.');
   const result = await fn(b, admin);
-  if (!['retry_email', 'test_email', 'dismiss_attention'].includes(b.action)) {
+  if (!['retry_email', 'test_email', 'dismiss_attention', 'email_templates', 'preview_email', 'email_logo_check'].includes(b.action)) {
     await db().from('audit_log').insert({ actor_id: admin.id, actor_email: admin.email, action: b.action, entity: 'order_or_stock', entity_id: b.order_id || b.variant_id || result?.order_id || null,
       details: JSON.parse(JSON.stringify({ ...b, action: undefined })) });
   }
